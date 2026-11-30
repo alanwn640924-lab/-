@@ -1290,7 +1290,34 @@
             }
         };
 
-        window.checkAndTriggerStartupEvents = () => { if (window.isAppReady && window.userRole) { setTimeout(window.scrollToToday, 200); setTimeout(window.triggerAutoDailyReport, 600); } };
+        // 🆕 11/30「(醫)-佑銓」更名為「(醫)-佑全」：有編輯權的人打開時，一次性把舊名稱格子的數字與備註搬到新名稱。
+        //    新名稱那格是空的才搬；舊格子是空的或跟新格子一樣就直接刪掉；兩邊都有不同數字時保留不動（不毀資料）。
+        //    只搬自己有編輯權的倉，走一般存檔流程；已經沒有舊格子時什麼都不做。
+        window.__migrateYuquanName = () => {
+            try {
+                const editable = { rw_all: ['大肚', '大溪', '岡山'], rw_dadu: ['大肚'], rw_daxi: ['大溪'], rw_gangshan: ['岡山'] }[window.userRole] || [];
+                const pairs = [['(醫)-佑銓', '(醫)-佑全'], ['(醫)-佑銓費用', '(醫)-佑全費用']];
+                const empty = v => v === undefined || v === null || v === '';
+                let changed = 0, kept = 0;
+                editable.forEach(wh => {
+                    const W = window.state.warehouses && window.state.warehouses[wh]; if (!W) return;
+                    [W.daily || {}, W.comments || {}].forEach(store => {
+                        Object.keys(store).forEach(d => {
+                            const row = store[d]; if (!row || typeof row !== 'object') return;
+                            pairs.forEach(([o, n]) => {
+                                if (!Object.prototype.hasOwnProperty.call(row, o)) return;
+                                if (empty(row[n]) && !empty(row[o])) { row[n] = row[o]; delete row[o]; changed++; }
+                                else if (empty(row[o]) || String(row[o]) === String(row[n])) { delete row[o]; changed++; }
+                                else kept++;
+                            });
+                        });
+                    });
+                });
+                if (kept) console.warn(`佑全更名：有 ${kept} 格新舊名稱都有不同數字，舊名稱的保留不動`);
+                if (changed) { window.state.lastModified = Date.now(); window.saveData(false, true); renderAll(); }
+            } catch (e) { console.warn('佑全更名搬移略過：', e); }
+        };
+        window.checkAndTriggerStartupEvents = () => { if (window.isAppReady && window.userRole) { setTimeout(window.scrollToToday, 200); setTimeout(window.triggerAutoDailyReport, 600); setTimeout(window.__migrateYuquanName, 1500); } };
 
         window.verifyPassword = () => {
             const pwd = document.getElementById('sysPassword').value;
@@ -1370,8 +1397,8 @@
         })();
         const GROUPS = [
             { id: "g0", name: "【件數統計】", type: "count", items: ["預算件數", "出貨件數", "件數達成率", "裝載率", "回收件數", "【社區取-送】", "【社區取-收】"] },
-            { id: "g1", name: "【夜配】趟次與數量", type: "count", items: ["主線條數", "爆量趟次", "爆量自揹", "回收趟次", "回頭收趟次", "其他專車", "特殊點專車", "新開店", "【社區取-點位】", "【社區取-專車】", "(醫)-正光", "(醫)-佑銓", "(醫)-大樹", "離島", "轉運"] },
-            { id: "g2", name: "【夜配】費用金額", type: "cost", items: ["主線費用", "爆量費用", "爆量自揹費用", "回收費用", "回頭收費用", "其他專車費用", "特殊點專車費用", "新開店費用", "違規罰款", "【社區取-點位】費用", "【社區取-專車】費用", "(醫)-正光費用", "(醫)-佑銓費用", "(醫)-大樹費用", "離島費用", "轉運費用"] },
+            { id: "g1", name: "【夜配】趟次與數量", type: "count", items: ["主線條數", "爆量趟次", "爆量自揹", "回收趟次", "回頭收趟次", "其他專車", "特殊點專車", "新開店", "【社區取-點位】", "【社區取-專車】", "(醫)-大樹", "(醫)-佑全", "(醫)-正光", "離島", "轉運"] },
+            { id: "g2", name: "【夜配】費用金額", type: "cost", items: ["主線費用", "爆量費用", "爆量自揹費用", "回收費用", "回頭收費用", "其他專車費用", "特殊點專車費用", "新開店費用", "違規罰款", "【社區取-點位】費用", "【社區取-專車】費用", "(醫)-大樹費用", "(醫)-佑全費用", "(醫)-正光費用", "離島費用", "轉運費用"] },
             { id: "g3", name: "【上收/商流】趟次與費用", type: "mixed", items: ["上收申請案件數", "B2C件數", "C2C件數", "B2C專車趟次", "B2C回頭趟次", "C2C專車趟次", "C2C回頭趟次", "B2C專車費用", "B2C回頭費用", "C2C專車費用", "C2C回頭費用"] },
             { id: "g4", name: "【營運指標】", type: "rate", items: ["特殊專車準點率", "特殊專車簽到率", "全台共配準點率", "全台共配簽到率", "夜配準點率", "夜配簽到率"] } 
         ];
@@ -1380,9 +1407,9 @@
         //    原「其他」維持其他專車＋特殊點專車＋新開店。每一列都算進費用合計、不重複加總，
         //    所以 其他大類 ＝ 其他＋違規罰款＋其他-社區取＋其他-醫藥，拆開或合併看數字都對得起來。
         const NEWBIZ_COUNT_ITEMS = ['【社區取-送】', '【社區取-收】'];
-        const NEWBIZ_TRIP_ITEMS = ['【社區取-點位】', '【社區取-專車】', '(醫)-正光', '(醫)-佑銓', '(醫)-大樹'];
+        const NEWBIZ_TRIP_ITEMS = ['【社區取-點位】', '【社區取-專車】', '(醫)-大樹', '(醫)-佑全', '(醫)-正光'];
         const NEWBIZ_COST_ITEMS = NEWBIZ_TRIP_ITEMS.map(i => i + '費用');
-        const NEWBIZ_CATS = { '其他-社區取': ['【社區取-點位】費用', '【社區取-專車】費用'], '其他-醫藥': ['(醫)-正光費用', '(醫)-佑銓費用', '(醫)-大樹費用'] };
+        const NEWBIZ_CATS = { '其他-社區取': ['【社區取-點位】費用', '【社區取-專車】費用'], '其他-醫藥': ['(醫)-大樹費用', '(醫)-佑全費用', '(醫)-正光費用'] };
         const BUDGET_MAPPING = { '主線': ['主線費用'], '加派車': ['爆量費用', '爆量自揹費用'], '回收車': ['回收費用', '回頭收費用'], '其他': ['其他專車費用', '特殊點專車費用', '新開店費用'], '違規罰款': ['違規罰款'], ...NEWBIZ_CATS, '離島': ['離島費用'], '轉運': ['轉運費用'] };
         const OTHER_BIG_CATS = ['其他', ...Object.keys(NEWBIZ_CATS)];   // 預算編列頁仍用原本 7 大科目時，「其他」大類＝這三列加總
         
@@ -4679,7 +4706,7 @@
                 let wb = XLSX.read(new Uint8Array(e.target.result), {type:'array'}), sn = wb.SheetNames[0], js = XLSX.utils.sheet_to_json(wb.Sheets[sn], {header: 1, raw: true}), headers = [];
                 for (let i = 0; i < Math.min(js.length, 10); i++) { if (js[i] && js[i].some(cell => String(cell).includes('進貨日') || String(cell).includes('派車原因'))) { headers = js[i]; break; } }
                 let getIdx = (keywords) => headers.findIndex(h => keywords.some(k => String(h).replace(/\s+/g, '').includes(k)));
-                let dateIdx = getIdx(['進貨日', '日期']), whIdx = getIdx(['廠商', '倉別', '廠區', '營業所', '物流中心']), reasonIdx = getIdx(['派車原因']), typeIdx = getIdx(['計價方式']), itemIdx = getIdx(['配送項目']), tripIdx = getIdx(['趟數', '趟次']), costIdx = getIdx(['費用小計', '總計', '金額']);
+                let dateIdx = getIdx(['進貨日', '日期']), whIdx = getIdx(['廠商', '倉別', '廠區', '營業所', '物流中心']), reasonIdx = getIdx(['派車原因']), typeIdx = getIdx(['計價方式']), itemIdx = getIdx(['配送項目']), tripIdx = getIdx(['趟數', '趟次']), costIdx = getIdx(['費用小計', '總計', '金額']), peiIdx = getIdx(['配別']);
                 if (dateIdx === -1 || reasonIdx === -1 || costIdx === -1) { showToast('⚠️ 找不到必要的欄位(進貨日/派車原因/費用小計)，請確認檔案格式！'); document.getElementById('dispatchExcelFile').value = ''; return; }
 
                 let cnt = 0, tempData = { '大肚': {}, '大溪': {}, '岡山': {} }, skippedRows = new Set(), validDates = new Set();
@@ -4688,7 +4715,9 @@
                 //    只有檔案裡真的有新業務資料時，才會把這幾格「先歸零再重算」——避免舊格式的 MIS 檔把手動登錄的新業務數字清掉。
                 let rowTxt = (row) => [reasonIdx, typeIdx, itemIdx].filter(ix => ix !== -1).map(ix => String(row[ix] || '')).join(' ');
                 let isNewBizTxt = (t) => t.includes('社區取') || /醫藥|\(醫\)|（醫）/.test(t);
-                let fileHasNewBiz = js.slice(1).some(row => row && isNewBizTxt(rowTxt(row)));
+                // 🆕 配別（日翊／專配）＋派車原因「其他」＋計價方式（其他專車／其他專車2／其他專車3）對應的科目，優先於字眼判斷
+                let peiItemOf = (row) => misPeiBieItem(peiIdx !== -1 ? row[peiIdx] : '', row[reasonIdx], typeIdx !== -1 ? row[typeIdx] : '');
+                let fileHasNewBiz = js.slice(1).some(row => row && (isNewBizTxt(rowTxt(row)) || NEWBIZ_TRIP_ITEMS.includes((peiItemOf(row) || {}).trip)));
                 if (fileHasNewBiz) trackingItems = trackingItems.concat(NEWBIZ_TRIP_ITEMS, NEWBIZ_COST_ITEMS);
                 let medNoClient = 0;
 
@@ -4710,9 +4739,10 @@
 
                     if (dateStr && reason) {
                         let tripItem = '', costItem = '', isB2C = itemStr.includes('B2C') || reason.includes('B2C'), isC2C = itemStr.includes('C2C') || reason.includes('C2C');
-                        let nbTxt = rowTxt(row), nbTrip = '', nbSkip = false;
-                        if (nbTxt.includes('社區取')) nbTrip = nbTxt.includes('點位') ? '【社區取-點位】' : '【社區取-專車】';
-                        else if (/醫藥|\(醫\)|（醫）/.test(nbTxt)) { let c = nbTxt.includes('正光') ? '正光' : /佑銓|佑全/.test(nbTxt) ? '佑銓' : nbTxt.includes('大樹') ? '大樹' : ''; if (c) nbTrip = '(醫)-' + c; else { nbSkip = true; medNoClient++; } }
+                        let nbTxt = rowTxt(row), nbTrip = '', nbSkip = false, pb = peiItemOf(row);
+                        if (pb) nbTrip = pb.trip;   // 🆕 依配別＋派車原因
+                        else if (nbTxt.includes('社區取')) nbTrip = nbTxt.includes('點位') ? '【社區取-點位】' : '【社區取-專車】';
+                        else if (/醫藥|\(醫\)|（醫）/.test(nbTxt)) { let c = nbTxt.includes('正光') ? '正光' : /佑銓|佑全/.test(nbTxt) ? '佑全' : nbTxt.includes('大樹') ? '大樹' : ''; if (c) nbTrip = '(醫)-' + c; else { nbSkip = true; medNoClient++; } }
                         if (nbSkip) { /* 醫藥但沒寫是哪一家：不匯入，最後提醒 */ }
                         else if (nbTrip) { tripItem = nbTrip; costItem = nbTrip + '費用'; }
                         else if (reason.includes('爆量')) { if (typeStr.includes('回頭收') || typeStr.includes('自揹') || typeStr.includes('自背')) { tripItem = '爆量自揹'; costItem = '爆量自揹費用'; } else { tripItem = '爆量趟次'; costItem = '爆量費用'; } } 
@@ -4740,13 +4770,13 @@
                     let msg = cnt > 0 ? `✅ MIS明細匯入成功！共更新 ${cnt} 個項目。` : `⚠️ 本月沒有屬於【${window.currentWarehouse}倉】的資料。`;
                     if (skippedRows.size > 0) { msg += `\n(已自動攔截並略過 ${skippedRows.size} 筆非本倉資料)`; showToast(msg, 5000); } else showToast(msg);
                     // 這個提醒用彈出視窗：提示列會被緊接著的「已同步至雲端」蓋掉，使用者可能看不到
-                    if (medNoClient > 0) alert(`⚠️ MIS 檔裡有 ${medNoClient} 筆「醫藥」派車沒有寫是正光／佑銓／大樹，這幾筆沒有匯入，請手動登錄到日別表。`);
+                    if (medNoClient > 0) alert(`⚠️ MIS 檔裡有 ${medNoClient} 筆「醫藥」派車沒有寫是大樹／佑全／正光，這幾筆沒有匯入，請手動登錄到日別表。`);
                 } else showToast(`⚠️ 找不到符合本月的派車資料，請確認檔案內容。`);
                 document.getElementById('dispatchExcelFile').value = '';
             }; r.readAsArrayBuffer(e.target.files[0]);
         }
 
-        // 🆕 新業務項目辨識：社區取（送／收／點位／專車）、醫藥（正光／佑銓／大樹）。
+        // 🆕 新業務項目辨識：社區取（送／收／點位／專車）、醫藥（大樹／佑全／正光）。
         //    回傳項目名稱；字眼不夠判斷時回傳 null（不匯入，避免放錯格子）；不是新業務則回傳 undefined。
         function newBizItemOf(s, isC) {
             s = String(s || '');
@@ -4759,13 +4789,35 @@
             }
             let isMed = /醫藥|醫-|^醫/.test(s);
             if (isMed || /正光|佑銓|佑全|大樹/.test(s)) {
-                let c = s.includes('正光') ? '正光' : /佑銓|佑全/.test(s) ? '佑銓' : s.includes('大樹') ? '大樹' : '';
+                let c = s.includes('正光') ? '正光' : /佑銓|佑全/.test(s) ? '佑全' : s.includes('大樹') ? '大樹' : '';
                 if (c) return isC ? `(醫)-${c}費用` : `(醫)-${c}`;
                 return isMed ? null : undefined;
             }
             return undefined;
         }
         window.__newBizItemOf = newBizItemOf;
+
+        // 🆕 MIS 依「配別＋派車原因＋計價方式」對應科目（11/30 課長提供的 MIS 設定，已用實際 MIS 檔核對）：
+        //    實際 MIS 檔：派車原因寫「其他」，其他專車／其他專車2／其他專車3 寫在「計價方式」欄。
+        //    只有派車原因是「其他」才套用——上收(B2C)、新開店、轉運的計價方式也會寫其他專車，那些維持原本歸類。
+        //    配別 日翊：其他專車＝社區點位補助（20元/點，趟數＝點數）→【社區取-點位】；其他專車2＝社區取日間專車→【社區取-專車】；
+        //              其他專車3＝無設定之雜項專車→其他專車
+        //    配別 專配：其他專車＝大樹；其他專車2＝佑全；其他專車3＝正光
+        //    回傳 { trip: 日別表的趟次項目（費用項目＝後面加「費用」）, cat: 結帳比對的大類, type: 細項 }；不是這六種就回傳 null，照原本的判斷。
+        function misPeiBieItem(peiStr, reasonStr, typeStr) {
+            let r = String(reasonStr || '').replace(/\s+/g, ''), t = String(typeStr || '').replace(/\s+/g, ''), src = '';
+            if (r === '其他') src = t;                                                     // 派車原因「其他」＋計價方式「其他專車N」
+            else if (/^其他[\/／]其他專車/.test(r)) src = r.replace(/^其他[\/／]/, '');    // 同一格寫成「其他/其他專車2」也認得
+            let m = src.match(/^其他專車([0-9０-９]*)$/);
+            if (!m) return null;
+            let n = ({ '': 0, '2': 1, '２': 1, '3': 2, '３': 2 })[m[1]];
+            if (n === undefined) return null;
+            let p = String(peiStr || '');
+            if (p.includes('日翊')) return [{ trip: '【社區取-點位】', cat: '社區取', type: '點位' }, { trip: '【社區取-專車】', cat: '社區取', type: '專車' }, { trip: '其他專車', cat: '其他專車', type: '' }][n];
+            if (p.includes('專配')) return [{ trip: '(醫)-大樹', cat: '醫藥', type: '大樹' }, { trip: '(醫)-佑全', cat: '醫藥', type: '佑全' }, { trip: '(醫)-正光', cat: '醫藥', type: '正光' }][n];
+            return null;
+        }
+        window.__misPeiBieItem = misPeiBieItem;
 
         function findItem(s, items) {
             s=(s||'').replace(/[ \(\)（）\n]/g,''); if(!s) return null;
@@ -6422,8 +6474,8 @@ setInterval(() => {
                 "主線費用", "爆量費用", "爆量自揹費用", "回收費用", "回頭收費用", "其他專車費用", "特殊點專車費用", "新開店費用", "違規罰款",
                 "上收申請案件數", "B2C件數", "C2C件數", "B2C專車趟次", "B2C回頭趟次", "C2C專車趟次", "C2C回頭趟次", "B2C專車費用", "B2C回頭費用", "C2C專車費用", "C2C回頭費用",
                 "特殊專車準點率", "特殊專車簽到率", "全台共配準點率", "全台共配簽到率", "夜配準點率", "夜配簽到率",
-                "【社區取-送】", "【社區取-收】", "【社區取-點位】", "【社區取-專車】", "(醫)-正光", "(醫)-佑銓", "(醫)-大樹",
-                "【社區取-點位】費用", "【社區取-專車】費用", "(醫)-正光費用", "(醫)-佑銓費用", "(醫)-大樹費用"
+                "【社區取-送】", "【社區取-收】", "【社區取-點位】", "【社區取-專車】", "(醫)-大樹", "(醫)-佑全", "(醫)-正光",
+                "【社區取-點位】費用", "【社區取-專車】費用", "(醫)-大樹費用", "(醫)-佑全費用", "(醫)-正光費用"
             ];
             
             let cnt = 0;
@@ -6790,6 +6842,7 @@ setInterval(() => {
             let reasonCol = getIdx(['派車原因']);
             let typeCol = getIdx(['計價方式', '計價級距']);
             let itemCol = getIdx(['配送項目']);   // 🆕 用來辨識社區取／醫藥
+            let peiCol = getIdx(['配別']);        // 🆕 配別（日翊／專配）＋派車原因「其他」＋計價方式 → 社區取／醫藥／雜項其他專車
             let priceCol = getIdx(['單價']);
             let tripCol = getIdx(['趟數', '趟次']);
             let costCol = getIdx(['費用小計', '總計', '金額']);
@@ -6827,8 +6880,10 @@ setInterval(() => {
                     let mainCat = '';
                     // 🆕 新業務：派車原因／計價方式／配送項目有「社區取」「醫藥」字眼 → 獨立辨識（廠商每日統計歸在「其他」欄）
                     let nbTxt = reason + ' ' + typeStr + ' ' + (itemCol ? String(row[itemCol] || '') : '');
-                    if (nbTxt.includes('社區取')) { mainCat = '社區取'; typeStr = nbTxt.includes('點位') ? '點位' : '專車'; }
-                    else if (/醫藥|\(醫\)|（醫）/.test(nbTxt)) { mainCat = '醫藥'; let c = nbTxt.includes('正光') ? '正光' : /佑銓|佑全/.test(nbTxt) ? '佑銓' : nbTxt.includes('大樹') ? '大樹' : ''; if (c) typeStr = c; }
+                    let pb = window.__misPeiBieItem ? window.__misPeiBieItem(peiCol ? row[peiCol] : '', reason, typeCol ? row[typeCol] : '') : null;
+                    if (pb) { mainCat = pb.cat; if (pb.type) typeStr = pb.type; }   // 🆕 依配別＋派車原因
+                    else if (nbTxt.includes('社區取')) { mainCat = '社區取'; typeStr = nbTxt.includes('點位') ? '點位' : '專車'; }
+                    else if (/醫藥|\(醫\)|（醫）/.test(nbTxt)) { mainCat = '醫藥'; let c = nbTxt.includes('正光') ? '正光' : /佑銓|佑全/.test(nbTxt) ? '佑全' : nbTxt.includes('大樹') ? '大樹' : ''; if (c) typeStr = c; }
                     else if (reason.includes('上收') || reason.includes('B2C') || reason.includes('C2C')) mainCat = '上收';
                     else if (reason.includes('回頭收') || reason.includes('店回') || reason.includes('回收')) mainCat = '回頭收';
                     else if (reason.includes('特殊')) mainCat = '特殊點專車';
@@ -7258,6 +7313,8 @@ setInterval(() => {
 
         let getSortPriority = (label) => {
             let l = label.trim();
+            if (l.includes('社區取')) return l.includes('點位') ? 91 : 92;                              // 🆕 新業務排在三、其他費用最後（上收各列連在一起）：社區取 點位→專車
+            if (l.includes('醫藥')) return l.includes('大樹') ? 93 : (/佑銓|佑全/.test(l) ? 94 : 95);   // 🆕 醫藥：大樹→佑全→正光
             if (l.includes('特殊點專車') || l.includes('特殊專車')) return 30; 
             if (l.includes('回頭') || l.includes('回收')) return 20; 
             if (l.includes('新開店')) return 50; 
