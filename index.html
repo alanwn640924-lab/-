@@ -1613,7 +1613,7 @@
         function communityReportLines(rep, dailyPD, errMsg) {
             const out = [], fmt = v => Number(v || 0).toLocaleString('en-US'), has = v => v !== undefined && v !== null && v !== '';
             const dash = v => (v === null || v === undefined ? '-' : v);
-            let truckDone = false;
+            let truckLine = null;
             if (errMsg) out.push('送收狀況：' + errMsg);
             else if (!rep) out.push('送收狀況：數位辦公室尚未回報');
             else {
@@ -1622,12 +1622,14 @@
                 const sum = (a, b) => (a === null && b === null ? null : (a || 0) + (b || 0));
                 out.push(`應送件數：${dash(r.sendPlan)} 件｜實送 ${dash(sum(r.sendNight, r.sendDay))} 件${parts(r.sendNight, r.sendDay)}｜待送 ${dash(r.sendLeft)} 件`);
                 out.push(`應收件數：${dash(r.recvPlan)} 件｜實收 ${dash(sum(r.recvNight, r.recvDay))} 件${parts(r.recvNight, r.recvDay)}｜待收 ${dash(r.recvLeft)} 件`);
-                if (r.truckTrips !== null) { out.push(`日間專車：共 ${r.truckTrips} 趟、${fmt(r.truckCost)} 元`); truckDone = true; }
+                if (r.truckTrips !== null) truckLine = `日間專車：共 ${r.truckTrips} 趟、${fmt(r.truckCost)} 元`;
             }
-            // 回報裡沒有專車趟次時，改用平台日別表【社區取-專車】
-            if (!truckDone && (has(dailyPD['【社區取-專車】']) || has(dailyPD['【社區取-專車】費用']))) out.push(`日間專車：${fmt(dailyPD['【社區取-專車】'])} 趟、${fmt(dailyPD['【社區取-專車】費用'])} 元`);
+            // 依發生時間排：點位補助（夜間）在前、日間專車（日間）在後
             const pt = dailyPD['【社區取-點位】'], ptc = dailyPD['【社區取-點位】費用'];
             out.push(has(pt) || has(ptc) ? `點位補助：${fmt(pt)} 點、${fmt(ptc)} 元` : '點位補助：協作平台尚未登錄');
+            // 回報裡沒有專車趟次時，改用平台日別表【社區取-專車】
+            if (!truckLine && (has(dailyPD['【社區取-專車】']) || has(dailyPD['【社區取-專車】費用']))) truckLine = `日間專車：${fmt(dailyPD['【社區取-專車】'])} 趟、${fmt(dailyPD['【社區取-專車】費用'])} 元`;
+            if (truckLine) out.push(truckLine);
             return out;
         }
         function medicineReportLines(dailyPD) {
