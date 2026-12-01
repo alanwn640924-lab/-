@@ -1540,6 +1540,7 @@
         window.openDailyReportSafe = () => { if (window.userRole !== 'ro_all') window.commitActiveInput(); if (document.activeElement && document.activeElement.tagName === 'INPUT') document.activeElement.blur(); window.openDailyReport(); };
 
         window.openDailyReport = () => {
+            if (window.__officeCommunityErr || Date.now() - (window.__officeCommunityAt || 0) > 10 * 60 * 1000) { window.__officeCommunityErr = null; window.__officeCommunityLists = undefined; }   // 🆕 數位辦公室資料：失敗或超過 10 分鐘就重讀
             let modal = document.getElementById('dailyReportModal'), picker = document.getElementById('reportDateSelect');
             if (!picker.value) picker.value = `${YEAR}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}`;
             document.getElementById('reportTitle').innerText = ['rw_all', 'ro_all'].includes(window.userRole) ? `📝 三倉運務重點回報` : `📝 運務重點回報 (${window.currentWarehouse}倉)`;
@@ -1547,6 +1548,97 @@
             document.getElementById('dailyReportText').innerHTML = data.map(d => d.text !== undefined ? `<span style="${d.color ? `color:${d.color};` : ''}">${d.text}</span>` : '').join('<br>');
             modal.style.display = 'block';
         };
+
+        // 🆕 12/1 每日回報改版（大肚倉，與每日寄信一致）：第一段「前一日社區取」送收狀況抓數位辦公室（大肚運務數位辦公室）的社區取回報，
+        //    依序找賴宜欣、廖弈雯的每日工作登錄，當天都沒有才用課務工作（王世輝）那份；點位補助抓本平台日別表。
+        //    第二段「前一日醫藥」抓本平台日別表 (醫)-大樹／佑全／正光。數位辦公室只讀取、不寫入；打開回報時才讀，10 分鐘內不重讀。
+        const OFFICE_REST = 'https://firestore.googleapis.com/v1/projects/wang-1e87e/databases/(default)/documents/officeData/';
+        const OFFICE_COMMUNITY_SOURCES = [['office_emp_daily_tasks__e1', '賴宜欣', true], ['office_emp_daily_tasks__e5', '廖弈雯', true], ['office_dept_tasks', '課務工作', false]];
+        function officeDecode(v) {
+            if (!v || typeof v !== 'object') return v;
+            if ('stringValue' in v) return v.stringValue; if ('integerValue' in v) return Number(v.integerValue); if ('doubleValue' in v) return v.doubleValue;
+            if ('booleanValue' in v) return v.booleanValue; if ('nullValue' in v) return null; if ('timestampValue' in v) return v.timestampValue;
+            if ('mapValue' in v) { const o = {}, f = v.mapValue.fields || {}; for (const k in f) o[k] = officeDecode(f[k]); return o; }
+            if ('arrayValue' in v) return (v.arrayValue.values || []).map(officeDecode);
+            return null;
+        }
+        window.loadOfficeCommunity = () => {
+            if (window.__officeCommunityP) return window.__officeCommunityP;
+            window.__officeCommunityP = Promise.all(OFFICE_COMMUNITY_SOURCES.map(([doc, who, person]) =>
+                fetch(OFFICE_REST + doc, { cache: 'no-store' })
+                    .then(r => { if (!r.ok) throw new Error(doc + ' HTTP ' + r.status); return r.json(); })
+                    .then(j => { let v = officeDecode({ mapValue: { fields: j.fields || {} } }).value; if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { v = []; } } return { who, person, tasks: Array.isArray(v) ? v : [] }; })))
+                .then(lists => { window.__officeCommunityLists = lists; window.__officeCommunityErr = null; window.__officeCommunityAt = Date.now(); })
+                .catch(e => { console.warn('讀取數位辦公室資料失敗：', e); window.__officeCommunityErr = String((e && e.message) || e); })
+                .finally(() => { window.__officeCommunityP = null; });
+            return window.__officeCommunityP;
+        };
+        function parseCommunityReport(log) {
+            // 數位辦公室「社區取…回報」固定格式：【中班/出貨狀況】【夜班/主線送收狀況】【日班/專車送收狀況】三段，最後「專車趟次：共N趟、X元」
+            const s = String(log || '').replace(/\r/g, '');
+            const marks = [['mid', s.search(/【中班/)], ['night', s.search(/【夜班/)], ['day', s.search(/【日班/)], ['end', s.search(/【時】/)]].filter(x => x[1] >= 0);
+            const seg = name => {
+                const me = marks.find(x => x[0] === name); if (!me) return '';
+                const next = marks.filter(x => x[1] > me[1]).map(x => x[1]);
+                return s.slice(me[1], next.length ? Math.min.apply(null, next) : s.length);
+            };
+            const num = (txt, label) => { const m = txt.match(new RegExp(label + '[：:]\\s*([\\d,]+)')); return m ? Number(m[1].replace(/,/g, '')) : null; };
+            const mid = seg('mid'), night = seg('night'), day = seg('day');
+            const or = (a, b) => (a !== null ? a : b);
+            const truck = s.match(/專車趟次[：:]\s*共?\s*(\d+)\s*趟[、,，\s]*([\d,]+)\s*元/);
+            return {
+                sendPlan: or(num(mid, '應送件數'), num(night, '應送件數')), sendNight: num(night, '實送件數'), sendDay: num(day, '實送件數'),
+                sendLeft: or(num(day, '待送件數'), num(night, '待送件數')),
+                recvPlan: or(num(mid, '應收件數'), num(night, '應收件數')), recvNight: num(night, '實收件數'), recvDay: num(day, '實收件數'),
+                recvLeft: or(num(day, '待收件數'), num(night, '待收件數')),
+                truckTrips: truck ? Number(truck[1]) : null, truckCost: truck ? Number(truck[2].replace(/,/g, '')) : null
+            };
+        }
+        function pickCommunityReport(lists, dateStr) {
+            // lists：[{ who, person, tasks }]；先找個人每日工作登錄（賴宜欣、廖弈雯），當天都沒有才用課務工作那份；同一層有多筆取最後完成的
+            const p = dateStr.split('-').map(Number), md = p[1] + '/' + p[2], t0 = Date.parse(dateStr);
+            let best = null;
+            (lists || []).forEach(L => (L.tasks || []).forEach(t => {
+                if (!t || !String(t.title || '').includes('社區取')) return;
+                const log = String(t.log || ''); if (!log.includes('應送件數')) return;
+                const h = log.match(/(\d{1,2})\s*\/\s*(\d{1,2})\s*社區送收進度回報/);
+                const near = t.dayId ? Math.abs(Date.parse(t.dayId) - t0) <= 2 * 86400000 : true;
+                const hit = h ? (Number(h[1]) + '/' + Number(h[2]) === md && near) : t.dayId === dateStr;
+                if (!hit) return;
+                const c = { rank: L.person ? 0 : 1, who: L.who, log, at: String(t.completedAt || '') };
+                if (!best || c.rank < best.rank || (c.rank === best.rank && c.at > best.at)) best = c;
+            }));
+            return best;
+        }
+        function communityReportLines(rep, dailyPD, errMsg) {
+            const out = [], fmt = v => Number(v || 0).toLocaleString('en-US'), has = v => v !== undefined && v !== null && v !== '';
+            const dash = v => (v === null || v === undefined ? '-' : v);
+            let truckDone = false;
+            if (errMsg) out.push('送收狀況：' + errMsg);
+            else if (!rep) out.push('送收狀況：數位辦公室尚未回報');
+            else {
+                const r = parseCommunityReport(rep.log);
+                const parts = (a, b) => (a !== null && b !== null ? `（夜班 ${a}＋日班 ${b}）` : a !== null ? `（夜班 ${a}）` : b !== null ? `（日班 ${b}）` : '');
+                const sum = (a, b) => (a === null && b === null ? null : (a || 0) + (b || 0));
+                out.push(`應送件數：${dash(r.sendPlan)} 件｜實送 ${dash(sum(r.sendNight, r.sendDay))} 件${parts(r.sendNight, r.sendDay)}｜待送 ${dash(r.sendLeft)} 件`);
+                out.push(`應收件數：${dash(r.recvPlan)} 件｜實收 ${dash(sum(r.recvNight, r.recvDay))} 件${parts(r.recvNight, r.recvDay)}｜待收 ${dash(r.recvLeft)} 件`);
+                if (r.truckTrips !== null) { out.push(`日間專車：共 ${r.truckTrips} 趟、${fmt(r.truckCost)} 元`); truckDone = true; }
+            }
+            // 回報裡沒有專車趟次時，改用平台日別表【社區取-專車】
+            if (!truckDone && (has(dailyPD['【社區取-專車】']) || has(dailyPD['【社區取-專車】費用']))) out.push(`日間專車：${fmt(dailyPD['【社區取-專車】'])} 趟、${fmt(dailyPD['【社區取-專車】費用'])} 元`);
+            const pt = dailyPD['【社區取-點位】'], ptc = dailyPD['【社區取-點位】費用'];
+            out.push(has(pt) || has(ptc) ? `點位補助：${fmt(pt)} 點、${fmt(ptc)} 元` : '點位補助：協作平台尚未登錄');
+            return out;
+        }
+        function medicineReportLines(dailyPD) {
+            const fmt = v => Number(v || 0).toLocaleString('en-US'), has = v => v !== undefined && v !== null && v !== '';
+            const rows = [['大樹', '(醫)-大樹'], ['佑全', '(醫)-佑全'], ['正光', '(醫)-正光']];
+            if (!rows.some(r => has(dailyPD[r[1]]) || has(dailyPD[r[1] + '費用']))) return ['協作平台尚未登錄'];
+            let tt = 0, tc = 0; const out = [];
+            rows.forEach(r => { const t = Number(dailyPD[r[1]] || 0), c = Number(dailyPD[r[1] + '費用'] || 0); tt += t; tc += c; out.push(`${r[0]}：${t} 趟${c ? `、${fmt(c)} 元` : ''}`); });
+            out.push(`合計：${tt} 趟${tc ? `、${fmt(tc)} 元` : ''}`);
+            return out;
+        }
 
         window.getDailyReportData = (dateStr) => {
             let targetDate = new Date(dateStr), dStr = dateStr, dMonth = targetDate.getMonth() + 1, dDay = targetDate.getDate();
@@ -1579,18 +1671,31 @@
                 }
                 dailyPD = dailyPD || {}; commentsPD = commentsPD || {};
 
-                lines.push({ text: `<b>【${pdMonth}/${pdDay}上收】</b>` });
-                lines.push({ text: `上收申請案件數：${dailyPD['上收申請案件數'] || 0}件` });
-                lines.push({ text: `派車狀況說明：${commentsPD['上收申請案件數'] || '無'}` }, { text: `` }); 
+                if (window.currentWarehouse === '大肚') {
+                    // 🆕 12/1 改版（大肚倉，與每日寄信一致）：社區取（送收狀況抓數位辦公室、點位補助抓本平台）＋醫藥（抓本平台）
+                    lines.push({ text: `<b>【${pdMonth}/${pdDay}社區取】</b>` });
+                    let offLists = window.__officeCommunityLists, offErr = window.__officeCommunityErr;
+                    if (offLists === undefined && !offErr) window.loadOfficeCommunity().then(() => refreshOpenDailyReport());
+                    let offMsg = offLists ? null : (offErr ? '無法讀取數位辦公室資料' : '讀取數位辦公室資料中…');
+                    communityReportLines(offLists ? pickCommunityReport(offLists, pdStr) : null, dailyPD, offMsg).forEach(t => lines.push({ text: t }));
+                    lines.push({ text: `` });
+                    lines.push({ text: `<b>【${pdMonth}/${pdDay}醫藥】</b>` });
+                    medicineReportLines(dailyPD).forEach(t => lines.push({ text: t }));
+                    lines.push({ text: `` });
+                } else {
+                    lines.push({ text: `<b>【${pdMonth}/${pdDay}上收】</b>` });
+                    lines.push({ text: `上收申請案件數：${dailyPD['上收申請案件數'] || 0}件` });
+                    lines.push({ text: `派車狀況說明：${commentsPD['上收申請案件數'] || '無'}` }, { text: `` }); 
 
-                lines.push({ text: `<b>【${pdMonth}/${pdDay}特殊店專車】</b>` });
-                lines.push({ text: `專車配送：${commentsPD['特殊點專車'] ? commentsPD['特殊點專車'] : `${dailyPD['特殊點專車'] || 0}店，配送完成`}` });
-                let spOT = dailyPD['特殊專車準點率'] !== undefined ? dailyPD['特殊專車準點率'] + '%' : '-', allOT = dailyPD['全台共配準點率'] !== undefined ? dailyPD['全台共配準點率'] + '%' : '-';
-                lines.push({ text: `準點率：專車${spOT}、全台${allOT}`, color: '#0000FF' });
-                lines.push({ text: `未達95%異常準點率路線及原因：${commentsPD['特殊專車準點率'] || commentsPD['全台共配準點率'] || '無'}` });
-                let spSI = dailyPD['特殊專車簽到率'] !== undefined ? dailyPD['特殊專車簽到率'] + '%' : '-', allSI = dailyPD['全台共配簽到率'] !== undefined ? dailyPD['全台共配簽到率'] + '%' : '-';
-                lines.push({ text: `簽到率：專車${spSI}、全台${allSI}`, color: '#0000FF' });
-                lines.push({ text: `簽到率異常路線：${commentsPD['特殊專車簽到率'] || commentsPD['全台共配簽到率'] || '無'}` }, { text: `` }); 
+                    lines.push({ text: `<b>【${pdMonth}/${pdDay}特殊店專車】</b>` });
+                    lines.push({ text: `專車配送：${commentsPD['特殊點專車'] ? commentsPD['特殊點專車'] : `${dailyPD['特殊點專車'] || 0}店，配送完成`}` });
+                    let spOT = dailyPD['特殊專車準點率'] !== undefined ? dailyPD['特殊專車準點率'] + '%' : '-', allOT = dailyPD['全台共配準點率'] !== undefined ? dailyPD['全台共配準點率'] + '%' : '-';
+                    lines.push({ text: `準點率：專車${spOT}、全台${allOT}`, color: '#0000FF' });
+                    lines.push({ text: `未達95%異常準點率路線及原因：${commentsPD['特殊專車準點率'] || commentsPD['全台共配準點率'] || '無'}` });
+                    let spSI = dailyPD['特殊專車簽到率'] !== undefined ? dailyPD['特殊專車簽到率'] + '%' : '-', allSI = dailyPD['全台共配簽到率'] !== undefined ? dailyPD['全台共配簽到率'] + '%' : '-';
+                    lines.push({ text: `簽到率：專車${spSI}、全台${allSI}`, color: '#0000FF' });
+                    lines.push({ text: `簽到率異常路線：${commentsPD['特殊專車簽到率'] || commentsPD['全台共配簽到率'] || '無'}` }, { text: `` }); 
+                }
 
                 lines.push({ text: `<b>【${dMonth}/${dDay}夜配】</b>` });
                 lines.push({ text: `出貨件數：${(dailyD['出貨件數'] || 0).toLocaleString()}件` }, { text: `爆量加派：${(dailyD['爆量趟次'] || 0)}趟次` });
