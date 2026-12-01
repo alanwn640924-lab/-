@@ -1549,11 +1549,11 @@
             modal.style.display = 'block';
         };
 
-        // 🆕 12/1 每日回報改版（大肚倉，與每日寄信一致）：第一段「前一日社區取」送收狀況抓數位辦公室（大肚運務數位辦公室）的社區取回報，
-        //    依序找賴宜欣、廖弈雯的每日工作登錄，當天都沒有才用課務工作（王世輝）那份；點位補助抓本平台日別表。
-        //    第二段「前一日醫藥」抓本平台日別表 (醫)-大樹／佑全／正光。數位辦公室只讀取、不寫入；打開回報時才讀，10 分鐘內不重讀。
+        // 🆕 12/1 每日回報改版（大肚倉，與每日寄信一致）：第一段「前一日社區取」、第二段「前一日醫藥」，資料先抓數位辦公室（大肚運務數位辦公室）：
+        //    社區取先抓「社區取作業回報」（賴宜欣、廖弈雯、課別），抓不到再抓其他社區取回報；點位補助抓本平台日別表。
+        //    醫藥先抓「醫藥運務作業回報」（余武謙、彭惠美、課別），抓不到再抓其他醫藥回報，最後用本平台 (醫)-大樹／佑全／正光。
+        //    數位辦公室只讀取、不寫入；打開回報時才讀，10 分鐘內不重讀。
         const OFFICE_REST = 'https://firestore.googleapis.com/v1/projects/wang-1e87e/databases/(default)/documents/officeData/';
-        const OFFICE_COMMUNITY_SOURCES = [['office_emp_daily_tasks__e1', '賴宜欣', true], ['office_emp_daily_tasks__e5', '廖弈雯', true], ['office_dept_tasks', '課務工作', false]];
         function officeDecode(v) {
             if (!v || typeof v !== 'object') return v;
             if ('stringValue' in v) return v.stringValue; if ('integerValue' in v) return Number(v.integerValue); if ('doubleValue' in v) return v.doubleValue;
@@ -1564,17 +1564,38 @@
         }
         window.loadOfficeCommunity = () => {
             if (window.__officeCommunityP) return window.__officeCommunityP;
-            window.__officeCommunityP = Promise.all(OFFICE_COMMUNITY_SOURCES.map(([doc, who, person]) =>
+            window.__officeCommunityP = Promise.all(OFFICE_SOURCES.map(([key, doc, who, person]) =>
                 fetch(OFFICE_REST + doc, { cache: 'no-store' })
                     .then(r => { if (!r.ok) throw new Error(doc + ' HTTP ' + r.status); return r.json(); })
-                    .then(j => { let v = officeDecode({ mapValue: { fields: j.fields || {} } }).value; if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { v = []; } } return { who, person, tasks: Array.isArray(v) ? v : [] }; })))
-                .then(lists => { window.__officeCommunityLists = lists; window.__officeCommunityErr = null; window.__officeCommunityAt = Date.now(); })
+                    .then(j => { let v = officeDecode({ mapValue: { fields: j.fields || {} } }).value; if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { v = []; } } return { key, who, person, tasks: Array.isArray(v) ? v : [], ok: true }; })
+                    .catch(e => { console.warn('讀取數位辦公室 ' + doc + ' 失敗：', e); return { key, who, person, tasks: [], ok: false }; })))
+                .then(lists => { if (!lists.some(L => L.ok)) throw new Error('數位辦公室全部讀取失敗'); window.__officeCommunityLists = lists; window.__officeCommunityErr = null; window.__officeCommunityAt = Date.now(); })
                 .catch(e => { console.warn('讀取數位辦公室資料失敗：', e); window.__officeCommunityErr = String((e && e.message) || e); })
                 .finally(() => { window.__officeCommunityP = null; });
             return window.__officeCommunityP;
         };
+        const OFFICE_SOURCES = [['e1', 'office_emp_daily_tasks__e1', '賴宜欣', true], ['e5', 'office_emp_daily_tasks__e5', '廖弈雯', true], ['e4', 'office_emp_daily_tasks__e4', '彭惠美', true], ['e7', 'office_emp_daily_tasks__e7', '余武謙', true], ['dept', 'office_dept_tasks', '課別', false]];
+        function reportDateHit(t, log, dateStr, headRe) {
+            // 內文開頭有寫日期（例如「12/1社區送收進度回報」「12/1醫藥…」）就照內文日期，沒寫就照那一格的日期
+            const p = dateStr.split('-').map(Number), md = p[1] + '/' + p[2], t0 = Date.parse(dateStr);
+            const h = log.match(headRe), near = t.dayId ? Math.abs(Date.parse(t.dayId) - t0) <= 2 * 86400000 : true;
+            return h ? (Number(h[1]) + '/' + Number(h[2]) === md && near) : t.dayId === dateStr;
+        }
+        function pickOfficeReport(lists, keys, dateStr, opt) {
+            // 順序：①指定標題的回報（個人優先、再課別）②其他相關標題（個人優先、再課別）；同一層有多筆取最後完成的；空白沒填的不算
+            let best = null;
+            (lists || []).filter(L => keys.indexOf(L.key) >= 0).forEach(L => (L.tasks || []).forEach(t => {
+                if (!t) return;
+                const title = String(t.title || '').trim(), log = String(t.log || '');
+                const tier = title === opt.title ? 0 : (opt.related(title) ? 1 : -1);
+                if (tier < 0 || !opt.valid(log) || !reportDateHit(t, log, dateStr, opt.headRe)) return;
+                const c = { tier, rank: L.person ? 0 : 1, who: L.who, title, log, at: String(t.completedAt || '') };
+                if (!best || c.tier < best.tier || (c.tier === best.tier && (c.rank < best.rank || (c.rank === best.rank && c.at > best.at)))) best = c;
+            }));
+            return best;
+        }
         function parseCommunityReport(log) {
-            // 數位辦公室「社區取…回報」固定格式：【中班/出貨狀況】【夜班/主線送收狀況】【日班/專車送收狀況】三段，最後「專車趟次：共N趟、X元」
+            // 數位辦公室社區取回報固定格式：【中班/出貨狀況】【夜班/主線送收狀況】【日班/專車送收狀況】三段，最後「專車趟次：共N趟、X元」
             const s = String(log || '').replace(/\r/g, '');
             const marks = [['mid', s.search(/【中班/)], ['night', s.search(/【夜班/)], ['day', s.search(/【日班/)], ['end', s.search(/【時】/)]].filter(x => x[1] >= 0);
             const seg = name => {
@@ -1595,20 +1616,8 @@
             };
         }
         function pickCommunityReport(lists, dateStr) {
-            // lists：[{ who, person, tasks }]；先找個人每日工作登錄（賴宜欣、廖弈雯），當天都沒有才用課務工作那份；同一層有多筆取最後完成的
-            const p = dateStr.split('-').map(Number), md = p[1] + '/' + p[2], t0 = Date.parse(dateStr);
-            let best = null;
-            (lists || []).forEach(L => (L.tasks || []).forEach(t => {
-                if (!t || !String(t.title || '').includes('社區取')) return;
-                const log = String(t.log || ''); if (!log.includes('應送件數')) return;
-                const h = log.match(/(\d{1,2})\s*\/\s*(\d{1,2})\s*社區送收進度回報/);
-                const near = t.dayId ? Math.abs(Date.parse(t.dayId) - t0) <= 2 * 86400000 : true;
-                const hit = h ? (Number(h[1]) + '/' + Number(h[2]) === md && near) : t.dayId === dateStr;
-                if (!hit) return;
-                const c = { rank: L.person ? 0 : 1, who: L.who, log, at: String(t.completedAt || '') };
-                if (!best || c.rank < best.rank || (c.rank === best.rank && c.at > best.at)) best = c;
-            }));
-            return best;
+            // 社區取：賴宜欣、廖弈雯、課別；先找「社區取作業回報」，沒有才找其他標題有「社區取」的回報（例如課別「社區取作業」）
+            return pickOfficeReport(lists, ['e1', 'e5', 'dept'], dateStr, { title: '社區取作業回報', related: t => t.indexOf('社區取') >= 0, valid: log => log.indexOf('應送件數') >= 0, headRe: /(\d{1,2})\s*\/\s*(\d{1,2})\s*社區送收進度回報/ });
         }
         function communityReportLines(rep, dailyPD, errMsg) {
             const out = [], fmt = v => Number(v || 0).toLocaleString('en-US'), has = v => v !== undefined && v !== null && v !== '';
@@ -1632,12 +1641,40 @@
             if (truckLine) out.push(truckLine);
             return out;
         }
-        function medicineReportLines(dailyPD) {
+        function parseMedicineReport(log) {
+            // 醫藥回報：只看【時】前面的內文；每家（大樹／佑全／正光）那一行或接下來兩行裡的「N趟」「X元」
+            // 例：「大樹：1趟、5,000元」；或「【大樹】」下一行「配送趟次：1趟」、再下一行「配送費用：5,000元」
+            let s = String(log || '').replace(/\r/g, '');
+            const iTime = s.indexOf('【時】'); if (iTime >= 0) s = s.slice(0, iTime);
+            const names = [['大樹', /大樹/], ['佑全', /佑全|佑銓/], ['正光', /正光/]];
+            const clients = {}; let cur = null, left = 0;
+            s.split('\n').forEach(line => {
+                const hit = names.find(n => n[1].test(line));
+                if (hit) { cur = hit[0]; left = 3; if (!clients[cur]) clients[cur] = { trips: null, cost: null }; }
+                else if (/合計|總計|說明|備註/.test(line)) cur = null;
+                if (!cur || left <= 0) return;
+                const t = line.match(/(\d+(?:\.\d+)?)\s*趟/), c = line.match(/([\d,]+(?:\.\d+)?)\s*元/);
+                if (t && clients[cur].trips === null) clients[cur].trips = Number(t[1]);
+                if (c && clients[cur].cost === null) clients[cur].cost = Number(c[1].replace(/,/g, ''));
+                left--;
+            });
+            const found = Object.keys(clients).some(k => clients[k].trips !== null || clients[k].cost !== null);
+            return { clients, found };
+        }
+        function pickMedicineReport(lists, dateStr) {
+            // 醫藥：余武謙、彭惠美、課別；先找「醫藥運務作業回報」，沒有才找其他標題有「醫藥」「回報」的；要讀得到趟次或金額才算
+            return pickOfficeReport(lists, ['e7', 'e4', 'dept'], dateStr, { title: '醫藥運務作業回報', related: t => t.indexOf('醫藥') >= 0 && t.indexOf('回報') >= 0, valid: log => parseMedicineReport(log).found, headRe: /(\d{1,2})\s*\/\s*(\d{1,2})\s*醫藥/ });
+        }
+        function medicineReportLines(rep, dailyPD, errMsg) {
+            // 先用數位辦公室的醫藥回報；沒有才用協作平台日別表 (醫)-大樹／佑全／正光
             const fmt = v => Number(v || 0).toLocaleString('en-US'), has = v => v !== undefined && v !== null && v !== '';
-            const rows = [['大樹', '(醫)-大樹'], ['佑全', '(醫)-佑全'], ['正光', '(醫)-正光']];
-            if (!rows.some(r => has(dailyPD[r[1]]) || has(dailyPD[r[1] + '費用']))) return ['協作平台尚未登錄'];
+            const names = ['大樹', '佑全', '正光'];
+            let rows = null;
+            if (rep) { const m = parseMedicineReport(rep.log); rows = names.map(n => [n, (m.clients[n] && m.clients[n].trips) || 0, (m.clients[n] && m.clients[n].cost) || 0]); }
+            else if (names.some(n => has(dailyPD['(醫)-' + n]) || has(dailyPD['(醫)-' + n + '費用']))) rows = names.map(n => [n, Number(dailyPD['(醫)-' + n] || 0), Number(dailyPD['(醫)-' + n + '費用'] || 0)]);
+            if (!rows) return [errMsg || '數位辦公室尚未回報，協作平台也尚未登錄'];
             let tt = 0, tc = 0; const out = [];
-            rows.forEach(r => { const t = Number(dailyPD[r[1]] || 0), c = Number(dailyPD[r[1] + '費用'] || 0); tt += t; tc += c; out.push(`${r[0]}：${t} 趟${c ? `、${fmt(c)} 元` : ''}`); });
+            rows.forEach(r => { tt += r[1]; tc += r[2]; out.push(`${r[0]}：${r[1]} 趟${r[2] ? `、${fmt(r[2])} 元` : ''}`); });
             out.push(`合計：${tt} 趟${tc ? `、${fmt(tc)} 元` : ''}`);
             return out;
         }
@@ -1674,7 +1711,7 @@
                 dailyPD = dailyPD || {}; commentsPD = commentsPD || {};
 
                 if (window.currentWarehouse === '大肚') {
-                    // 🆕 12/1 改版（大肚倉，與每日寄信一致）：社區取（送收狀況抓數位辦公室、點位補助抓本平台）＋醫藥（抓本平台）
+                    // 🆕 12/1 改版（大肚倉，與每日寄信一致）：社區取（送收狀況抓數位辦公室、點位補助抓本平台）＋醫藥（先抓數位辦公室醫藥回報，沒有才用本平台）
                     lines.push({ text: `<b>【${pdMonth}/${pdDay}社區取】</b>` });
                     let offLists = window.__officeCommunityLists, offErr = window.__officeCommunityErr;
                     if (offLists === undefined && !offErr) window.loadOfficeCommunity().then(() => refreshOpenDailyReport());
@@ -1682,7 +1719,7 @@
                     communityReportLines(offLists ? pickCommunityReport(offLists, pdStr) : null, dailyPD, offMsg).forEach(t => lines.push({ text: t }));
                     lines.push({ text: `` });
                     lines.push({ text: `<b>【${pdMonth}/${pdDay}醫藥】</b>` });
-                    medicineReportLines(dailyPD).forEach(t => lines.push({ text: t }));
+                    medicineReportLines(offLists ? pickMedicineReport(offLists, pdStr) : null, dailyPD, offLists ? null : (offErr ? '無法讀取數位辦公室資料，協作平台也尚未登錄' : '讀取數位辦公室資料中…')).forEach(t => lines.push({ text: t }));
                     lines.push({ text: `` });
                 } else {
                     lines.push({ text: `<b>【${pdMonth}/${pdDay}上收】</b>` });
