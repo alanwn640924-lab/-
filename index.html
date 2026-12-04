@@ -5004,8 +5004,8 @@
             window.renderCheckoutTab();
         }
 
-        // 🌟 統一廠商清單來源：岡山倉＝創新、峻富、御馬、詮程、離島；其餘倉別＝創新、峻富、華碩
-        window.getWhVendors = (wh) => (wh && wh.includes('岡山')) ? ['創新', '峻富', '御馬', '詮程', '離島'] : ['創新', '峻富', '華碩'];
+        // 🌟 統一廠商清單來源：岡山倉＝創新、峻富、御馬、詮程、離島；大肚倉＝創新、峻富、華碩、皮卡、新瑞（12/4 新增皮卡、新瑞）；大溪倉＝創新、峻富、華碩
+        window.getWhVendors = (wh) => (wh && wh.includes('岡山')) ? ['創新', '峻富', '御馬', '詮程', '離島'] : (wh && wh.includes('大肚')) ? ['創新', '峻富', '華碩', '皮卡', '新瑞'] : ['創新', '峻富', '華碩'];
 
         // 🌟 依帳號權限鎖定「廠商結帳每日統計」的倉別下拉選單：
         //    專屬倉帳號（大肚/大溪/岡山）只能看到並鎖定自己倉別；三倉權限帳號維持可自由切換。
@@ -6990,6 +6990,7 @@ setInterval(() => {
             let priceCol = getIdx(['單價']);
             let tripCol = getIdx(['趟數', '趟次']);
             let costCol = getIdx(['費用小計', '總計', '金額']);
+            let remarkCol = getIdx(['備註']);   // 🆕 12/4 配送商在 MIS 設成「其他」的廠商（例如皮卡），改看備註寫哪一家
 
             if (!dateCol || !reasonCol || !costCol) {
                 e.target.value = '';
@@ -7006,8 +7007,13 @@ setInterval(() => {
                 let rVendor = String(row[vendorCol] || '').trim();
                 if (whCol && !rWh.includes(selectedWh)) continue;
 
-                let targetVendor = ['創新', '峻富', '華碩', '御馬', '詮程'].find(v => rVendor.includes(v));
-                if (!targetVendor) { if (rVendor) skippedVendors[rVendor] = (skippedVendors[rVendor] || 0) + 1; continue; }
+                let targetVendor = ['創新', '峻富', '華碩', '御馬', '詮程', '皮卡', '新瑞'].find(v => rVendor.includes(v));
+                // 🆕 12/4 配送商在 MIS 設成「其他」（例如皮卡）：改看備註，取最前面出現的本倉廠商名稱（例：「皮卡-(醫藥)大樹…」→ 皮卡）
+                if (!targetVendor && (rVendor === '' || rVendor === '其他') && remarkCol) {
+                    let rm = String(row[remarkCol] || ''), best = -1;
+                    window.getWhVendors(selectedWh).forEach(v => { let p = rm.indexOf(v); if (p >= 0 && (best < 0 || p < best)) { best = p; targetVendor = v; } });
+                }
+                if (!targetVendor) { let k = rVendor === '其他' ? '其他（備註沒寫本倉廠商）' : rVendor; if (k) skippedVendors[k] = (skippedVendors[k] || 0) + 1; continue; }
 
                 let dateStr = window.parseExcelDateUnified(row[dateCol]);
                 if (!dateStr) badDateRows++;
